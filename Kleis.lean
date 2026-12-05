@@ -27,6 +27,15 @@ import Kleis.Spec
 import Kleis.Narrow
 import Kleis.Card
 import Kleis.Service.Registry
+import Kleis.WebAuthn.Cbor
+import Kleis.WebAuthn.StrictJson
+import Kleis.WebAuthn.Base64Url
+import Kleis.WebAuthn.Cose
+import Kleis.WebAuthn.AuthenticatorData
+import Kleis.WebAuthn.ClientData
+import Kleis.WebAuthn.Assertion
+import Kleis.WebAuthn.Registration
+import Kleis.Approval.Binding
 import Kleis.Policy.Externs
 import Kleis.Policy.Grant
 import Kleis.Policy.Authorize
@@ -53,7 +62,11 @@ import Kleis.Config
 import Kleis.Audit
 import Kleis.Proxy.Context
 import Kleis.Proxy.Body
+import Kleis.Approval.Held
+import Kleis.Approval.Store
 import Kleis.Proxy.Forward
+import Kleis.Proxy.ApprovalPage
+import Kleis.Proxy.Approvals
 import Kleis.Proxy.Admin
 import Kleis.Proxy.Session
 import Kleis.Proxy.Listener
