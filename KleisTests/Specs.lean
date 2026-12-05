@@ -645,6 +645,65 @@ spec clerk
   checkEq "reads one" (post "GET" "/repos/chrisflav/kleis/pulls/7") chris
   for path in ["/user", "/user/repos", "/search/issues?q=x", "/rate_limit", "/users/someone"] do
     checkEq s!"reads nothing about no repository: {path}" (post "GET" path) none
+  -- Calibration's search, encoded as the platform encodes it: a space as `+`, `<=` and the
+  -- offset's `+` percent-encoded.
+  let q (repo : String) (rest : String := "") :=
+    s!"repo:{repo}+is:pr+is:closed+reviewed-by:alice{rest}"
+  let upd := "+updated:%3C%3D2026-10-01T00:00:00%2B00:00"
+  let search (q : String) (params : String := "&sort=updated&order=desc&per_page=100&page=1") :=
+    s!"/search/issues?q={q}{params}"
+  checkEq "searches a reviewed repository's closed pull requests by reviewer"
+    (post "GET" (search (q "chrisflav/kleis"))) chris
+  checkEq "updated at a time or earlier" (post "GET" (search (q "chrisflav/kleis" upd))) chris
+  checkEq "on a later page" (post "GET" (search (q "chrisflav/kleis" upd)
+    "&sort=updated&order=desc&per_page=100&page=10")) chris
+  checkEq "with q alone" (post "GET" (search (q "chrisflav/kleis") "")) chris
+  checkEq "a login of 39 characters"
+    (post "GET" (search s!"repo:chrisflav/kleis+is:pr+is:closed+reviewed-by:{String.ofList
+      (List.replicate 39 'a')}")) chris
+  checkEq "but not of 40"
+    (post "GET" (search s!"repo:chrisflav/kleis+is:pr+is:closed+reviewed-by:{String.ofList
+      (List.replicate 40 'a')}")) none
+  for repo in ["acme/widgets", "chrisflav/kleis-fork", "chrisflav/klei", "hrisflav/kleis",
+               "ChrisFlav/kleis", "chrisflav/kleis.git", "chrisflav/review-rubrics"] do
+    checkEq s!"nor of {repo}" (post "GET" (search (q repo))) none
+  for (what, query) in [
+      ("a second repo: qualifier", q "chrisflav/kleis" "+repo:acme/widgets"),
+      ("a repo: qualifier first", "repo:acme/widgets+" ++ q "chrisflav/kleis"),
+      ("an org: qualifier", q "chrisflav/kleis" "+org:acme"),
+      ("a user: qualifier", q "chrisflav/kleis" "+user:acme"),
+      ("an OR", q "chrisflav/kleis" "+OR+repo:acme/widgets"),
+      ("is:open", "repo:chrisflav/kleis+is:pr+is:open+reviewed-by:alice"),
+      ("is:issue", "repo:chrisflav/kleis+is:issue+is:closed+reviewed-by:alice"),
+      ("no reviewer", "repo:chrisflav/kleis+is:pr+is:closed"),
+      ("an uppercase login", "repo:chrisflav/kleis+is:pr+is:closed+reviewed-by:Alice"),
+      ("updated: without <=", q "chrisflav/kleis" "+updated:2026-10-01T00:00:00%2B00:00"),
+      ("a time in Z", q "chrisflav/kleis" "+updated:%3C%3D2026-10-01T00:00:00Z"),
+      ("a date alone", q "chrisflav/kleis" "+updated:%3C%3D2026-10-01"),
+      ("a trailing space", q "chrisflav/kleis" "+"),
+      ("a leading space", "+" ++ q "chrisflav/kleis"),
+      ("a newline", q "chrisflav/kleis" "%0A+repo:acme/widgets")] do
+    checkEq s!"nor a query with {what}" (post "GET" (search query)) none
+  checkEq "nor a duplicated q, of another repository"
+    (post "GET" (search (q "chrisflav/kleis") s!"&q={q "acme/widgets"}")) none
+  checkEq "nor a duplicated q, of the same"
+    (post "GET" (search (q "chrisflav/kleis") s!"&q={q "chrisflav/kleis"}")) none
+  checkEq "nor one encoded as %71"
+    (post "GET" (search (q "chrisflav/kleis") s!"&%71={q "acme/widgets"}")) none
+  for (what, params) in [("sort=created", "&sort=created"), ("order=asc", "&order=asc"),
+                         ("a second sort", "&sort=updated&sort=comments"),
+                         ("page=0", "&page=0"), ("page=x", "&page=x"), ("per_page=", "&per_page="),
+                         ("another parameter", "&sort=updated&advanced_search=true"),
+                         ("a bare key", "&order=desc&x")] do
+    checkEq s!"nor a search with {what}" (post "GET" (search (q "chrisflav/kleis") params)) none
+  for path in ["/search/code", "/search/commits", "/search/repositories", "/search/users",
+               "/search/issues/", "/search/issues/x"] do
+    checkEq s!"nor another search: {path}" (post "GET" (search (q "chrisflav/kleis") |>.replace
+      "/search/issues" path)) none
+  checkEq "nor heads the search"
+    (spentOn (choose rr pt "HEAD" "api.github.com" (search (q "chrisflav/kleis")) "")) none
+  checkEq "nor sends it elsewhere"
+    (spentOn (choose rr pt "GET" "github.com" (search (q "chrisflav/kleis")) "")) none
   checkEq "clones nothing, not even a listed repository"
     (spentOn (choose rr pt "GET" "github.com" "/chrisflav/kleis.git/info/refs?service=git-upload-pack")) none
   checkEq "posts a review of 200 comments"

@@ -30,16 +30,27 @@
 # Nothing else there: no contents, no issues, no merge, no other branch, no push.
 #
 # The repositories are the one list below, kept by the operator. Every request must name one of
-# them: one about any other repository is refused, and so is one about none (`/user`, `/search`,
-# `/rate_limit`, GraphQL), which would reach the rest of what the token can see. Editing the list
-# takes effect for the token already issued, at the daemon's next reload.
+# them: one about any other repository is refused, and so is one about none (`/user`, any other
+# `/search/…`, `/rate_limit`, GraphQL), which would reach the rest of what the token can see.
+# Editing the list takes effect for the token already issued, at the daemon's next reload.
+#
+# The one exception is calibration's search, which names its repository in its query rather than
+# its path: `GET /search/issues` with exactly one `q`, of exactly the shape
+#   repo:{owner}/{name} is:pr is:closed reviewed-by:{login}[ updated:<=YYYY-MM-DDTHH:MM:SS+00:00]
+# where `{owner}/{name}` is one of the reviewed repositories and the login is GitHub's, lowercased
+# (`[a-z0-9-]`, at most 39 characters). Beside `q` only `sort=updated`, `order=desc`, and `page` and
+# `per_page` as numbers. The repository is compared with `starts_with("repo:" + it + " ")` rather
+# than put into the pattern, where a `.` in a name would match any character; the pattern then
+# makes the rest of `q` one fixed shape, so no second `repo:`, `org:` or `user:` qualifier fits.
+# The platform sends the repository lowercased, so the list below must be written lowercased too.
+# A duplicated `q` is refused by the URL: two `q` facts of one value are one fact.
 #
 # Written in datalog rather than `allow`: the GitHub extension's group `read` shadows the operation
 # of that name, and the group would bring `api_read` and GraphQL with it. The operations are the
 # REST API's `read` on a repository (pull requests, their details, their diffs), `review_pr` and
 # `review_comment`; not cloning or fetching.
 spec diff-reviewer-poster
-  description "The diff-reviewer platform: reads the pull requests it reviews, posts approved reviews, reads its rubrics repository and opens rubric proposals there."
+  description "The diff-reviewer platform: reads the pull requests it reviews, searches their closed ones by reviewer, posts approved reviews, reads its rubrics repository and opens rubric proposals there."
   max_ttl 90d
 
   account github/chrisflav
@@ -60,6 +71,11 @@ spec diff-reviewer-poster
       allowed("rubrics_pull") <- operation("open_pr"), rubrics_repository($o, $r),
         pr_head($h), $h.starts_with("diff-reviewer/proposal/"),
         pr_base($b), rubrics_branches($bs), $bs.contains($b);
+      search_issues($q) <- operation("api_read"), request_method("GET"),
+        request_path("/search/issues"), request_query("q", $q);
+      allowed("reviewed_search") <- search_issues($q), reviewed($s),
+        $q.matches("^repo:[a-z0-9._-]+/[a-z0-9._-]+ is:pr is:closed reviewed-by:[a-z0-9-]{1,39}( updated:<=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+]00:00)?$"),
+        $s.any($x -> $q.starts_with("repo:" + $x + " "));
       check if allowed($x);
       reject if repository($o, $r), reviewed($s), rubrics($t), !$s.contains($o + "/" + $r),
         !$t.contains($o + "/" + $r);
@@ -67,5 +83,12 @@ spec diff-reviewer-poster
       reject if pr_head($h), operation("open_pr"), !$h.starts_with("diff-reviewer/proposal/");
       reject if operation("open_pr"), rubrics_repository($o, $r), pr_base($b),
         rubrics_branches($bs), !$bs.contains($b);
+      reject if search_issues($q), request_query($k, $v),
+        !["q", "sort", "order", "page", "per_page"].contains($k);
+      reject if search_issues($q), request_query("sort", $v), $v != "updated";
+      reject if search_issues($q), request_query("order", $v), $v != "desc";
+      reject if search_issues($q), request_query($k, $v), ["page", "per_page"].contains($k),
+        !$v.matches("^[1-9][0-9]{0,3}$");
+      reject if search_issues($q), request_url($u), $u.matches("[?&]q=.*&q=");
       reject if tree_entry($p), $p.matches("(^|/)[.][Gg][Ii][Tt][Hh][Uu][Bb](/|$)");
     '''
