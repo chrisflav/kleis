@@ -130,6 +130,15 @@ and the PAT are not interchangeable:
   everything about none — `/user`, `/search`, `/rate_limit`, GraphQL — which
   would reach the rest of what the token can see.  It is not an issuer's spec:
   orchestra cannot derive it.
+  The one search allowed is calibration's, which names its repository in its
+  query: `GET /search/issues` with one `q` of exactly the shape
+  `repo:{owner}/{name} is:pr is:closed reviewed-by:{login}`, optionally
+  followed by ` updated:<=YYYY-MM-DDTHH:MM:SS+00:00`, its repository one in the
+  list and its login lowercased (`[a-z0-9-]`, at most 39 characters); beside
+  `q` only `sort=updated`, `order=desc`, `page` and `per_page`.  A second `q`,
+  another qualifier (`repo:`, `org:`, `user:`, `OR`), another repository, a
+  name that merely begins with a listed one (`chrisflav/kleis-fork`) and every
+  other `/search/…` path are refused.
   Beside them, the platform's rubrics repository (`rubrics([...])`, its
   `DIFF_REVIEWER_RUBRICS_REPO`), with no `read`: only the routes the platform
   uses there, each by its path — the repository itself, a branch's ref, a
@@ -249,7 +258,8 @@ and `rubrics_branches([...])`.
   for a worker.  The grant quoted under them allows neither.
 - **The poster's list** is matched exactly: `reviewed(["chrisflav/kleis"])`
   does not admit `/repos/ChrisFlav/kleis`, which GitHub would.  That refuses;
-  it never admits more.
+  it never admits more.  Write it lowercased: the search's `repo:` is compared
+  with it as the platform sends it, lowercased.
 - **Large bodies cost time.**  Measured worst cases for the whole path —
   the head and the body read a few bytes at a time, decoded and decided on —
   with bodies built for it of every shape (JSON, forms, multipart, GraphQL,
