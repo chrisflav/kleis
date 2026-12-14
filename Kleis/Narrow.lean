@@ -37,8 +37,16 @@ GitHub reads owner and repository names without regard to case, and so does the 
 letter is matched in either case and every other character as a one-character class, anchored.
 Datalog cannot ask whether a fact is absent, so the second reject reads a fact kleis asserts for
 each of a manifest's `resources` predicates a request has no fact under
-(`Service.Manifest.lacking`). The form is refused for a service whose manifest never emits
-`repository`, or does not list it among its `resources`.
+(`Service.Manifest.lacking`). The form is refused for a service on whose manifest the two could
+not be enforced (`unconfinable`): one whose routes never emit `repository`; whose `resources` do
+not include it (they are `["repository"]` when the manifest sets none, and `lacking` reads the
+same list); a route of which emits it with other than two string terms; or which states it as a
+static fact or derives it by a rule, neither of which `lacking` sees.
+
+GitHub serves objects and archives across a whole fork network: through one repository,
+`archive/<sha>` or a fetch's `want <oid>` can return the commits of another in its network. So a
+list must never name a fork of a repository the token must not reach, nor the repository such a
+fork was made from.
 
 A reject and not a `check if`: a token's checks are also evaluated where there is no request at
 all — at the daemon's own endpoints, for a passthrough tunnel (`Proxy.tokenHolds`) — and a
@@ -74,6 +82,46 @@ def anyCase (s : String) : String :=
     if c.toLower != c.toUpper then s!"[{c.toLower}{c.toUpper}]" else s!"[{c}]"
   "^" ++ String.join (s.toList.map cls) ++ "$"
 
+/-- Is a term of a route's `repository` template sure to be a string once substituted: a string,
+or a variable bound to a path segment, a header, a query parameter, the method, host or path? A
+body capture may be any type, and `$o + "/" + $r` over an integer is an evaluation error, which
+refuses the request: a manifest that could emit one is refused here instead, where it is seen. -/
+private def stringTerm (rt : Facts.Route) : Builder.Term → Bool
+  | .str _ => true
+  | .variable v =>
+    rt.pattern.segments.any (fun s => match s with
+      | .capture n .str _ => n == v
+      | .rest n => n == v
+      | _ => false)
+    || rt.captures.any fun (n, src) => n == v && match src with
+      | .body _ => false
+      | _ => true
+  | _ => false
+
+/-- Why a narrowing to repositories could not be enforced on this manifest, if it could not.
+
+Both rejects rest on what the routes emit. The first unifies only with `repository($o, $r)` of
+two strings. The second reads `request_lacks("repository")`, which `Manifest.lacking` asserts
+from the facts the routes contribute, and only for the manifest's `resources` (`["repository"]`
+when the manifest sets none). So every `repository` a route emits must be of two strings — one
+of another shape would count as a repository for `lacking` and pass the first reject — and none
+may come from elsewhere: a static fact would be on every request, and one a rule derives is not
+seen by `lacking`, which would refuse every request to the service. -/
+private def unconfinable (m : Service.Manifest) : Option String :=
+  let emitted := m.routes.flatMap fun rt =>
+    (rt.emit.filter (·.predicate.name == "repository")).map (rt, ·)
+  if emitted.isEmpty then some "its routes say of no request what repository it is about"
+  else if !m.resourceNames.contains "repository" then
+    some "its manifest's `resources` do not include `repository`"
+  else if emitted.any (fun (rt, f) =>
+      f.predicate.terms.length != 2 || !f.predicate.terms.all (stringTerm rt)) then
+    some "a route emits `repository` with other than an owner and a name, both strings"
+  else if m.facts.any (·.predicate.name == "repository") then
+    some "its manifest states `repository` of every request"
+  else if m.rules.any (·.head.name == "repository") then
+    some "its manifest derives `repository` by a rule"
+  else none
+
 /-- Compile `svc: repositories owner/name, owner/name` to its two rejects. -/
 private def repositories (manifest : Service.Manifest) (svc rest : String) :
     Except String String := do
@@ -87,13 +135,8 @@ private def repositories (manifest : Service.Manifest) (svc rest : String) :
       if (Str.toLowerAscii r).endsWith ".git" then
         throw s!"`{n}`: name the repository without `.git`"
     | _ => throw s!"a repository is `owner/name`, not `{n}`"
-  -- What the second reject reads is asserted only for the manifest's `resources`; and a
-  -- service that never says what repository a request is about has nothing to confine.
-  let emits := manifest.routes.any (·.emit.any (·.predicate.name == "repository"))
-    || manifest.facts.any (·.predicate.name == "repository")
-    || manifest.rules.any (·.head.name == "repository")
-  if !emits || !manifest.resourceNames.contains "repository" then
-    throw s!"`{svc}` says of no request what repository it is about"
+  if let some e := unconfinable manifest then
+    throw s!"`{svc}` cannot be narrowed to repositories: {e}"
   let lowered := (names.map Str.toLowerAscii).eraseDups
   let pattern := "|".intercalate (lowered.map anyCase)
   let q := Spec.quote svc

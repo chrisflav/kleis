@@ -279,6 +279,8 @@ private def repositoryTests : IO Unit := do
     (gh tokE "GET" "github.com" "/leanprover-community/mathlib4/releases/download/v1/m.tar.gz") none
   checkEq "a name that only begins as a listed one is another"
     (fetch tokE "leanprover-community/batteries2") none
+  -- In production `Model.Request.ofWire` refuses a path with a control character before any
+  -- of this; `choose` builds the request directly, so the narrowing is seen to refuse it too.
   checkEq "and so is one with more after a line break"
     (gh tokE "GET" "github.com" "/leanprover/lean4%0Ax/releases/download/v1/x.tar.zst") none
   checkEq "an API read of a listed repository is refused by `only`"
@@ -314,6 +316,12 @@ private def repositoryTests : IO Unit := do
         path := "/repos/a/b", segments := #["repos", "a", "b"], query := #[], headers := #[]
         bodyPrefix := ByteArray.empty, bodyComplete := true, bodySize := some 0 } none)).any
       (Builder.Predicate.print ·.predicate == "request_lacks(\"repository\")"))
+  let svcF := Facts.fact "request_service" [.str "github"]
+  let repoF (o r : String) := Facts.fact "repository" [.str o, .str r]
+  check "a request about a listed repository and another is refused"
+    (!holdsWith [svcF, repoF "leanprover" "lean4", repoF "leanprover-community" "mathlib4"] tokR)
+  check "one about a listed repository alone is not"
+    (holdsWith [svcF, repoF "leanprover" "lean4"] tokR)
   check "the reject reads it" (!holdsWith [Facts.fact "request_service" [.str "github"],
     Facts.fact "request_lacks" [.str "repository"]] tokR)
   check "but only for the service narrowed" (holdsWith [Facts.fact "request_service" [.str "mail"],
@@ -334,6 +342,33 @@ private def repositoryTests : IO Unit := do
   check "refused for a service that says of no request what repository it is about"
     (Narrow.compile reg ["mail: repositories a/b"]).toOption.isNone
   check "accepted for another that does" (!refused ["diff-reviewer: repositories up/proj"])
+  -- A manifest the second reject could not be enforced on is refused, not narrowed in name.
+  -- `none` if the manifest does not load, so that a refusal is not a typo in the test.
+  let forgeCompiles (emit : String) (extra : String := "") : Option Bool :=
+    let src := "name = \"forge\"\nhosts = [\"forge.example\"]\n" ++ extra ++
+      "\n[credential]\nprovider = \"static\"\n" ++
+      "[[route]]\nmatch = \"GET forge.example /{owner}/{repo}/{n:int}/{rest*}\"\n" ++
+      "capture = { b = \"body:x\", h = \"header:x-h\" }\n" ++
+      "emit = ['operation(\"read\")', " ++ emit ++ "]\n"
+    match Service.Manifest.ofToml src with
+    | .ok m =>
+      some (Narrow.compile { manifests := #[m], grants := #[] } ["forge: repositories a/b"]).isOk
+    | .error _ => none
+  let pair := "'repository($owner, $repo)'"
+  checkEq "a forge emitting `repository(owner, repo)` may be narrowed" (forgeCompiles pair)
+    (some true)
+  checkEq "and of a string header and the rest of the path"
+    (forgeCompiles "'repository($h, $rest)'") (some true)
+  for (why, emit, extra) in [
+      ("one emitting `repository` of one term", "'repository($owner)'", ""),
+      ("one emitting it of an integer", "'repository($owner, $n)'", ""),
+      ("one emitting it of a body field, which may be any type", "'repository($owner, $b)'", ""),
+      ("one also emitting one of three terms", pair ++ ", 'repository($owner, $repo, $repo)'", ""),
+      ("one that does not count it among its resources", pair, "resources = [\"organization\"]"),
+      ("one stating it of every request", pair, "datalog = 'repository(\"a\", \"b\");'"),
+      ("one deriving it by a rule", pair,
+        "datalog = 'repository($o, $r) <- request_host($o), request_path($r);'")] do
+    checkEq s!"refused for {why}" (forgeCompiles emit extra) (some false)
 
 def specTests : IO Unit := do
   group "the shipped extensions load and agree with their manifests"

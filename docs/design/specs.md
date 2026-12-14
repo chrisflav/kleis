@@ -376,8 +376,16 @@ kleis for each of the manifest's `resources` predicates the request has no fact 
 datalog cannot ask whether a fact is absent: without it, `GET /user`, a search or a GraphQL query
 would pass a narrowing that only rejects the wrong repositories. Names are checked as GitHub
 checks them (`owner/name`; letters, digits and `-` for an owner, and also `.` and `_` for a name),
-an empty list is refused, and so is the form for a service whose manifest says of no request what
-repository it is about.
+an empty list is refused, and so is the form for a service on whose manifest it could not be
+enforced: whose routes never emit `repository`, or emit it with other than two strings; whose
+`resources` do not include it (`["repository"]` when unset, the list `request_lacks` is asserted
+for); or which states it as a static fact or derives it by a rule, which `request_lacks` does not
+see.
+
+**Keep forks out of the list.** GitHub serves objects and archives across a whole fork network:
+through any repository of it, `archive/<sha>` or a fetch's `want <oid>` may return another's
+commits. Never list a fork of a repository the token must not reach, nor the repository such a
+fork was made from.
 
 Narrowings accumulate as an intersection. For a review job that may download its Lean toolchain
 and its dependencies, and nothing else of GitHub:

@@ -182,7 +182,10 @@ of its own. A narrowing line is one of
 Lines accumulate: each takes something away, and none gives anything back. A repository
 narrowing confines what kleis forwards to the service; a host the configuration lets through
 as passthrough — `raw.githubusercontent.com` under `passthrough = ["*"]` — is a blind tunnel
-it does not reach. [docs/design/specs.md](docs/design/specs.md) is the design.
+it does not reach. And since GitHub serves objects and archives across a whole fork network
+(`archive/<sha>`, a fetch's `want <oid>`), never list a fork of a repository the token must not
+reach, nor the repository it was forked from. [docs/design/specs.md](docs/design/specs.md) is the
+design.
 
 ## Requests that wait for a yes
 
