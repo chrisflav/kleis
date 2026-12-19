@@ -119,10 +119,12 @@ def gitReceivePackDecoder : PureDecoder where
       else if !sawFlush && !complete then .need (buf.size + 512)
       else
         -- Every command line loses what follows its NUL, as git's receive-pack
-        -- reads it; the capabilities are those of all lines.
+        -- reads it; the capabilities are those of all lines, in order and not
+        -- deduplicated (a quadratic dedupe over a 2 MiB prefix would be a way to
+        -- stall the proxy, and nothing reads them as a set).
         let split := lines.map splitCaps
         let all := split.map (·.1)
-        let caps := split.foldl (fun acc (_, c) => acc ++ c.filter (!acc.contains ·)) []
+        let caps := split.flatMap (·.2)
         -- A push certificate wraps the updates in a signed block; its lines are
         -- headers and a signature, not updates, and are reported as such.
         let signed := all.any fun l => l.startsWith "-----BEGIN PGP" || l == "push-cert"
