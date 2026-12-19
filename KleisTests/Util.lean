@@ -96,4 +96,36 @@ def providerTests : IO Unit := do
   checkEq "and has nothing to mint where none is that owner's"
     (Credential.narrowRepositories true (some "gamma") ["acme/a"]).toOption (some none)
 
+def auditTests : IO Unit := do
+  group "audit log"
+  Store.mkdir (← Dirs.data)
+  let path := (← Dirs.data) / "last-line.test"
+  let last (text : String) (chunk : USize) : IO (Option String) := do
+    IO.FS.writeFile path text
+    Store.lastLine? path chunk
+  if ← path.pathExists then IO.FS.removeFile path
+  checkEq "a file that does not exist has no last line" (← Store.lastLine? path) none
+  for (name, text, expected) in [
+      ("an empty file has none", "", none),
+      ("nor has one of blank lines", "\n \t\r\n\n", none),
+      ("the last of several lines", "one\ntwo\nthree\n", some "three"),
+      ("blank lines after it are skipped", "one\ntwo\n\n  \n", some "two"),
+      ("a line without its newline counts", "one\ntwo", some "two"),
+      ("characters of several bytes survive", "é\n→ größer\n", some "→ größer")] do
+    -- Every way a chunk can fall across the lines, and all of it in one.
+    for chunk in [1, 2, 3, 5, 1048576] do
+      checkEq s!"{name} (chunks of {chunk})" (← last text chunk) expected
+  IO.FS.removeFile path
+
+  -- A daemon that starts on an existing log goes on with its chain.
+  let log ← Dirs.auditLog
+  let kept ← Store.readBin? log
+  if kept.isSome then IO.FS.removeFile log
+  let record (i : Nat) : AuditRecord :=
+    { (default : AuditRecord) with time := i, requestId := s!"r{i}", url := s!"https://example.org/{i}" }
+  for i in [0:3] do (← AuditLog.create).append (record i)
+  checkEq "records of successive daemons form one chain" (← auditVerify) (3, none)
+  IO.FS.removeFile log
+  if let some bytes := kept then IO.FS.writeBinFile log bytes
+
 end KleisTests
