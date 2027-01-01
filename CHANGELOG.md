@@ -34,3 +34,7 @@
 - `approvals.max_pending` also bounds the requests waiting for one identity, across its tokens.
 - A token of the same identity sending the same bytes as a pending request gets that request's
   approval back instead of a second one.
+
+### Fixed
+
+- Large held requests no longer stall the approval store.

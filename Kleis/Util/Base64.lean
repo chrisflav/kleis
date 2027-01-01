@@ -16,64 +16,78 @@ open LeanBiscuit (Bytes)
 /-- The standard alphabet. -/
 def alphabet : String := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
-/-- Encode, with `=` padding. -/
-def encode (b : Bytes) : String :=
-  let chars := alphabet.toList.toArray
-  let rec go (i : Nat) (acc : List Char) (fuel : Nat) : List Char :=
-    match fuel with
-    | 0 => acc
-    | fuel + 1 =>
-      if i ≥ b.size then acc
-      else
-        let b0 := (b[i]!).toNat
-        let has1 := i + 1 < b.size
-        let has2 := i + 2 < b.size
-        let b1 := if has1 then (b[i + 1]!).toNat else 0
-        let b2 := if has2 then (b[i + 2]!).toNat else 0
-        let n := b0 * 65536 + b1 * 256 + b2
-        let c0 := chars[n / 262144]!
-        let c1 := chars[(n / 4096) % 64]!
-        let c2 := if has1 then chars[(n / 64) % 64]! else '='
-        let c3 := if has2 then chars[n % 64]! else '='
-        go (i + 3) (acc ++ [c0, c1, c2, c3]) fuel
-  String.ofList (go 0 [] (b.size + 1))
+/-- The URL-safe alphabet: `-` and `_` for `+` and `/`. -/
+private def urlAlphabet : String :=
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
-/-- The value of one alphabet character. -/
-private def valueOf? (c : Char) : Option Nat :=
-  if 'A' ≤ c && c ≤ 'Z' then some (c.toNat - 'A'.toNat)
-  else if 'a' ≤ c && c ≤ 'z' then some (c.toNat - 'a'.toNat + 26)
-  else if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat + 52)
-  else if c == '+' then some 62
-  else if c == '/' then some 63
-  else none
+/-- Encode in `alphabet`'s characters, `=` padded if `pad`.  One pass, pushing bytes onto the
+output: a held request's body goes through here, and it can be megabytes. -/
+private def encodeWith (alphabet : String) (pad : Bool) (b : Bytes) : String := Id.run do
+  let chars := alphabet.toUTF8
+  let mut out := ByteArray.emptyWithCapacity ((b.size + 2) / 3 * 4)
+  for i in [0:b.size:3] do
+    let has1 := i + 1 < b.size
+    let has2 := i + 2 < b.size
+    let b0 := (b[i]!).toNat
+    let b1 := if has1 then (b[i + 1]!).toNat else 0
+    let b2 := if has2 then (b[i + 2]!).toNat else 0
+    let n := b0 * 65536 + b1 * 256 + b2
+    out := out.push chars[n / 262144]!
+    out := out.push chars[(n / 4096) % 64]!
+    if has1 then out := out.push chars[(n / 64) % 64]!
+    else if pad then out := out.push '='.toUInt8
+    if has2 then out := out.push chars[n % 64]!
+    else if pad then out := out.push '='.toUInt8
+  -- The alphabet and `=` are ASCII.
+  return String.fromUTF8! out
+
+/-- Encode, with `=` padding. -/
+def encode (b : Bytes) : String := encodeWith alphabet true b
 
 /-- Encode as base64url without padding, as a JSON Web Token wants. -/
-def encodeUrl (b : Bytes) : String :=
-  String.ofList ((encode b).toList.filterMap fun c =>
-    if c == '+' then some '-' else if c == '/' then some '_'
-    else if c == '=' then none else some c)
+def encodeUrl (b : Bytes) : String := encodeWith urlAlphabet false b
 
-/-- Decode, tolerating missing padding and whitespace. -/
-def decode? (s : String) : Option Bytes := do
-  let digits := s.toList.filter fun c => c != '=' && c != '\n' && c != '\r' && c != ' '
-  let vals ← digits.mapM valueOf?
-  let rec go (l : List Nat) (acc : List UInt8) (fuel : Nat) : Option (List UInt8) :=
-    match fuel with
-    | 0 => some acc
-    | fuel + 1 =>
-      match l with
-      | [] => some acc
-      | [_] => none
-      | [a, b] => some (acc ++ [UInt8.ofNat ((a * 4 + b / 16) % 256)])
-      | [a, b, c] =>
-        some (acc ++ [UInt8.ofNat ((a * 4 + b / 16) % 256),
-                      UInt8.ofNat ((b * 16 + c / 4) % 256)])
-      | a :: b :: c :: d :: rest =>
-        go rest (acc ++ [UInt8.ofNat ((a * 4 + b / 16) % 256),
-                         UInt8.ofNat ((b * 16 + c / 4) % 256),
-                         UInt8.ofNat ((c * 64 + d) % 256)]) fuel
-  let bytes ← go vals [] (vals.length + 1)
-  pure ⟨bytes.toArray⟩
+/-- What decoding makes of each byte: its value for one of the alphabet, `skip` for `=`,
+newlines and spaces, `invalid` for anything else. -/
+private def skip : UInt8 := 64
+private def invalid : UInt8 := 255
+private def values : ByteArray := Id.run do
+  let mut t := ByteArray.mk (Array.replicate 256 invalid)
+  for i in [0:64] do
+    t := t.set! (alphabet.toUTF8[i]!).toNat (UInt8.ofNat i)
+  for c in ['=', '\n', '\r', ' '] do
+    t := t.set! c.toNat skip
+  return t
+
+/-- Decode, tolerating missing padding and whitespace.  `=`, newlines and spaces are skipped
+wherever they are; any other character outside the alphabet, or a single character left over
+at the end, is refused.  One pass, pushing onto the output. -/
+def decode? (s : String) : Option Bytes := Id.run do
+  -- Every character of the alphabet is one byte of UTF-8, and every byte of a longer
+  -- character is outside it, so reading the bytes refuses what reading characters would.
+  let src := s.toUTF8
+  let table := values
+  let mut out := ByteArray.emptyWithCapacity (src.size / 4 * 3 + 3)
+  -- The digits read since the last whole group, and how many.
+  let mut group : UInt32 := 0
+  let mut n := 0
+  for i in [0:src.size] do
+    let v := table[(src[i]!).toNat]!
+    if v == skip then continue
+    if v == invalid then return none
+    group := group * 64 + v.toUInt32
+    n := n + 1
+    if n == 4 then
+      out := out.push (group >>> 16).toUInt8
+      out := out.push (group >>> 8).toUInt8
+      out := out.push group.toUInt8
+      group := 0
+      n := 0
+  match n with
+  | 0 => return some out
+  | 2 => return some (out.push (group >>> 4).toUInt8)
+  | 3 => return some ((out.push (group >>> 10).toUInt8).push (group >>> 2).toUInt8)
+  | _ => return none
 
 /-- Decode base64url, as WebAuthn and JSON Web Tokens write it: `-` and `_` for `+` and `/`,
 padding optional. -/
